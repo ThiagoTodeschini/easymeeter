@@ -18,7 +18,7 @@ Open a terminal, paste this line and press Enter:
 curl -fsSL https://raw.githubusercontent.com/ThiagoTodeschini/easymeeter/main/install.sh | bash
 ```
 
-No password needed. If you don't have Easy Effects yet, it is installed too.
+If you don't have Easy Effects yet, it is installed too. The installer never asks for a password. If a system program is missing, it shows you the command to run first.
 
 Rather download it? Get the [ZIP](https://github.com/ThiagoTodeschini/easymeeter/archive/refs/heads/main.zip), extract it and run `bash install.sh` inside the folder.
 

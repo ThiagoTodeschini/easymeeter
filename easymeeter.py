@@ -3,15 +3,16 @@
 
 Projeto independente, sem ligação com a VB-Audio (Voicemeeter) nem com o Easy Effects. Licença MIT.
 """
-import array, json, math, os, re, shutil, signal, socket, sys, time
+import array, hashlib, io, json, math, os, re, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 from PySide6.QtCore import QEvent, QLocale, QPointF, QProcess, QProcessEnvironment, QRectF, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QToolTip, QWidget
 
-VERSAO = '1.0.0'
+VERSAO = '1.1.0'
 NOME, ID = 'EasyMeeter', 'easymeeter'
+ULTIMA = 'https://api.github.com/repos/ThiagoTodeschini/easymeeter/releases/latest'
 EE = 'com.github.wwmm.easyeffects'
 CASA = os.path.expanduser('~')
 DADOS = os.environ.get('XDG_DATA_HOME') or f'{CASA}/.local/share'
@@ -28,7 +29,8 @@ FMIN, FMAX = -60.0, 12.0
 NADA = -80.01  # para o Easy Effects, isto é silêncio total
 COMP = dict(threshold=-42.0, attack=6.0, release=40.0)
 PADRAO = dict(x=0.0, y=0.0, comp=0.0, gate=0.0, fader=0.0, zumbido=0,
-              a1=False, a2=False, a3=False, b1=True, b2=False, mono=False, solo=False)
+              a1=False, a2=False, a3=False, b1=True, b2=False, mono=False, solo=False,
+              atualizar=True, visto=0.0)  # atualizar sozinho, e quando foi a última consulta ao GitHub
 
 
 def tr(pt, en):
@@ -50,6 +52,62 @@ def onde():
     if shutil.which('easyeffects'):
         ha.append(nativo)
     return next((j for j in ha if os.path.exists(j[0])), ha[0] if ha else None)
+
+
+class ForaDoInstalador(Exception):
+    pass
+
+
+def numeros(versao):
+    return tuple(int(n) for n in re.findall(r'\d+', versao)[:3])
+
+
+def versao_no_disco():
+    with open(os.path.realpath(__file__), encoding='utf-8') as f:
+        return re.search(r"^VERSAO = '([\d.]+)'", f.read(), re.M)[1]
+
+
+def baixa(url, limite):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': f'{NOME}/{VERSAO}'}), timeout=20) as r:
+        dado = r.read(limite + 1)
+    if len(dado) > limite:
+        raise ValueError(tr('arquivo grande demais', 'file too large'))
+    return dado
+
+
+def atualiza():
+    """Instala a última versão publicada no GitHub, se for mais nova. Devolve a versão nova, ou None se já for a última."""
+    pasta = os.path.dirname(os.path.realpath(__file__))
+    if pasta != os.path.realpath(f'{DADOS}/{ID}'):
+        raise ForaDoInstalador(tr('esta cópia não foi posta pelo instalador, então não se atualiza sozinha',
+                                  'this copy was not set up by the installer, so it does not update itself'))
+    ultima = json.loads(baixa(ULTIMA, 1 << 20))
+    versao = ultima['tag_name'].lstrip('v')
+    if numeros(versao) <= numeros(versao_no_disco()):
+        return None
+    peca = next((a for a in ultima['assets'] if a['name'] == f'{ID}.tar.gz'), None)
+    if not peca:
+        raise ValueError(tr(f'a versão {versao} foi publicada sem o arquivo de instalação', f'version {versao} was published without its install file'))
+    pacote = baixa(peca['browser_download_url'], 5 << 20)
+    if peca.get('digest') != 'sha256:' + hashlib.sha256(pacote).hexdigest():
+        raise ValueError(tr('o arquivo baixado não confere com o publicado', 'the download does not match the published file'))
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(pacote)) as t:
+            for nome in (f'{ID}.py', f'{ID}.svg', 'install.sh'):  # só o que se espera, pelo nome
+                with open(f'{tmp}/{nome}', 'wb') as f:
+                    f.write(t.extractfile(f'{ID}/{nome}').read())
+        atual, reserva = f'{pasta}/{ID}.py', f'{tmp}/anterior'
+        shutil.copy2(atual, reserva)
+        try:
+            for comando in (['bash', f'{tmp}/install.sh', '--sem-easyeffects'], [sys.executable, atual, '--autoteste']):
+                subprocess.run(comando, check=True, timeout=900, stdin=subprocess.DEVNULL, capture_output=True)
+            if versao_no_disco() != versao:
+                raise ValueError(tr('a versão instalada não é a publicada', 'the installed version is not the published one'))
+        except Exception as erro:
+            shutil.copy2(reserva, atual)  # deu errado: volta para a que funcionava
+            raise ValueError(tr(f'a versão {versao} não funcionou aqui, então a sua foi mantida',
+                                f'version {versao} did not work here, so yours was kept')) from erro
+    return versao
 
 
 def limita(v, a, b):
@@ -153,6 +211,7 @@ def le_estado():
     e['comp'], e['gate'] = limita(e['comp'], 0.0, 10.0), limita(e['gate'], 0.0, 10.0)
     e['fader'] = limita(e['fader'], FMIN, FMAX)
     e['zumbido'] = e['zumbido'] if e['zumbido'] in (0, 50, 60) else 0
+    e['visto'] = limita(e['visto'], 0.0, time.time())
     return e
 
 
@@ -299,6 +358,12 @@ class Painel(QWidget):
         self.t_tela = QTimer(self, interval=40, timeout=self.anima)
         self.t_vigia = QTimer(self, interval=1500, timeout=self.vigia)
         self.t_vigia.start()
+        self.nova, self.pediu = None, False
+        self.atualizador = QProcess(self)
+        self.atualizador.finished.connect(self.atualizou)
+        self.t_versao = QTimer(self, interval=3600_000, timeout=self.procura_sozinho)
+        self.t_versao.start()
+        QTimer.singleShot(8000, self.procura_sozinho)
         try:
             self.e['a1'] = self.motor.fala(['get_microphone_monitoring'], True) == '1'
         except OSError:
@@ -422,6 +487,39 @@ class Painel(QWidget):
             self.entrada = novo
             self.update()
 
+    # ---- atualização: outro processo baixa e instala, e a versão nova vale quando a janela for reaberta
+    def procura_sozinho(self):
+        if self.e['atualizar'] and not self.nova and time.time() - self.e['visto'] > 12 * 3600:
+            self.procura()
+
+    def procura(self, pediu=False):
+        self.pediu = pediu
+        if self.atualizador.state() == QProcess.NotRunning:
+            self.atualizador.start(sys.executable, [os.path.realpath(__file__), '--update'])
+
+    def atualizou(self, codigo, _=None):
+        fala = bytes(self.atualizador.readAllStandardOutput()).decode(errors='replace').strip()
+        self.e['visto'] = time.time()
+        self.salva()
+        if codigo == 10:
+            self.nova = versao_no_disco()
+        if not self.pediu:
+            return
+        self.pediu = False
+        if codigo == 10:
+            self.oferece_reabrir()
+        else:
+            QMessageBox.information(self, NOME, fala)
+
+    def oferece_reabrir(self):
+        texto = tr(f'A versão {self.nova} está instalada. Reabrir agora para usar?', f'Version {self.nova} is installed. Reopen now to use it?')
+        if QMessageBox.question(self, NOME, texto) == QMessageBox.Yes:
+            self.salva()
+            for p in (self.medidor, self.ouvinte):
+                p.kill()
+                p.waitForFinished(500)
+            os.execv(sys.executable, [sys.executable, os.path.realpath(__file__)])
+
     # ---- medidor
     def liga_medidor(self, sim):
         if sim and self.medidor.state() == QProcess.NotRunning:
@@ -528,6 +626,16 @@ class Painel(QWidget):
             a.setCheckable(True)
             a.setChecked(self.e['zumbido'] == hz)
             a.triggered.connect(lambda _=False, hz=hz: (self.e.update(zumbido=hz), self.mudou()))
+        m.addSeparator()
+        a = m.addAction(tr('Atualizar sozinho', 'Update automatically'))
+        a.setCheckable(True)
+        a.setChecked(self.e['atualizar'])
+        a.toggled.connect(lambda v: (self.e.update(atualizar=v), self.mudou()))
+        if self.nova:
+            m.addAction(tr(f'Reabrir na versão {self.nova}', f'Reopen in version {self.nova}')).triggered.connect(self.oferece_reabrir)
+        else:
+            m.addAction(tr(f'Procurar atualização (versão {VERSAO})', f'Check for updates (version {VERSAO})')
+                        ).triggered.connect(lambda: self.procura(True))
         m.exec(lugar)
 
     def digita(self, nome):
@@ -779,9 +887,27 @@ class Painel(QWidget):
 
 
 def main():
+    global onde
     if '--version' in sys.argv[1:]:
         print(NOME, VERSAO)
         return 0
+    if '--update' in sys.argv[1:]:  # sai com 10 se instalou uma versão nova
+        try:
+            nova = atualiza()
+        except ForaDoInstalador as erro:
+            print(NOME + ':', erro)
+            return 3
+        except Exception as erro:
+            print(tr('Não deu para atualizar agora:', 'Could not update right now:'), erro)
+            return 1
+        print(tr(f'EasyMeeter {nova} instalado.', f'EasyMeeter {nova} installed.') if nova else
+              tr(f'Você já está na versão mais nova ({versao_no_disco()}).', f'You already have the newest version ({versao_no_disco()}).'))
+        return 10 if nova else 0
+    if '--autoteste' in sys.argv[1:]:  # desenha a janela sem mostrar e sem tocar no som
+        os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+        onde = lambda: None
+        app = QApplication(sys.argv[:1])
+        return 0 if Painel().grab().width() > 0 else 1
     app = QApplication(sys.argv)
     app.setApplicationName(NOME)
     app.setDesktopFileName(ID)

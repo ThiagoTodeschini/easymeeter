@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/ThiagoTodeschini/easymeeter/main/in
 
 If you don't have Easy Effects yet, it is installed too. The installer never asks for a password. If a system program is missing, it shows you the command to run first.
 
-Rather download it? Get the [ZIP](https://github.com/ThiagoTodeschini/easymeeter/archive/refs/heads/main.zip), extract it and run `bash install.sh` inside the folder.
+Rather download it? Get the [ZIP](https://github.com/ThiagoTodeschini/easymeeter/releases/latest/download/easymeeter.zip), extract it and run `bash install.sh` inside the folder.
 
 ## Use
 
@@ -61,7 +61,11 @@ Still stuck? [Tell us](https://github.com/ThiagoTodeschini/easymeeter/issues) wh
 
 ## Update and remove
 
-To update, run the install command again. To remove:
+**It updates itself.** When a new version comes out here on GitHub, EasyMeeter downloads, checks and installs it in the background, and you get it the next time you open the window. If the new version doesn't work on your PC, it keeps the one you had. Your settings stay the same.
+
+It checks GitHub at most once every 12 hours. To turn this off, right-click the square and uncheck **Update automatically**. You can also check for updates right there.
+
+To remove:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ThiagoTodeschini/easymeeter/main/install.sh | bash -s -- --uninstall

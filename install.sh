@@ -101,7 +101,7 @@ instala() {
   if [ ! -f "$origem/easymeeter.py" ]; then
     passo "Baixando o EasyMeeter..." "Downloading EasyMeeter..."
     TEMP=$(mktemp -d); origem=$TEMP
-    curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" | tar -xz -C "$TEMP" --strip-components=1
+    curl -fsSL "https://github.com/$REPO/releases/latest/download/easymeeter.tar.gz" | tar -xz -C "$TEMP" --strip-components=1
   fi
 
   mkdir -p "$DESTINO"
